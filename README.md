@@ -109,8 +109,8 @@ Variables principales:
    ```
 4. **Terminal 3 — Variables de entorno y ejecución del pipeline:**
    ```bash
-   export MLFLOW_TRACKING_URI=[http://127.0.0.1:5001](http://127.0.0.1:5001)
-   export PREFECT_API_URL=[http://127.0.0.1:4200/api](http://127.0.0.1:4200/api)
+   export MLFLOW_TRACKING_URI=http://127.0.0.1:5001
+   export PREFECT_API_URL=http://127.0.0.1:4200/api
    python pipeline_trazable.py
    ```
 5. **Verificación visual:**
