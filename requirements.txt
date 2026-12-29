@@ -3,3 +3,6 @@ PyYAML==6.0.3
 ipykernel==7.4.0
 httpx>=0.27
 prefect>=3.0
+mlflow
+scikit-learn
+pandas

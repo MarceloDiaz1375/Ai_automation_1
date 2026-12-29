@@ -5,3 +5,14 @@ __pycache__/
 .ipynb_checkpoints/
 data/*
 !data/.gitkeep
+# MLflow (artefactos de runs, modelos serializados y base local)
+mlartifacts/
+mlruns/
+mlflow.db
+mlflow.db-journal
+mlflow.db-wal
+mlflow.db-shm
+
+# Temporales / caché extra
+*.log
+.coverage

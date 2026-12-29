@@ -1,86 +1,118 @@
-# Motor de Ingesta Automatizada Asíncrona
+# Pipeline de Automatización con IA, Orquestación (Prefect 3.0) y Trazabilidad (MLflow)
 
-Componente base de ingesta automatizada desarrollado en Python bajo principios de **Programación Orientada a Objetos (POO)**, ejecución concurrente con **`asyncio`** y tolerancia a fallos. Forma parte de la arquitectura inicial de automatización con IA y MLOps sobre un entorno reproducible con Docker y VS Code Dev Containers.
+Proyecto de ingeniería de datos y MLOps desarrollado en Python sobre un entorno reproducible con Docker y VS Code Dev Containers. Combina:
 
-## Qué descarga y procesa el script
+- **Ingesta asíncrona (POO + `asyncio`):** consulta concurrente a una API simulada local con manejo de reintentos y errores.
+- **Orquestación con Prefect 3.0:** flujos y tareas con linaje explícito (`prefect_flow_run_id`).
+- **Trazabilidad y registro con MLflow:** seguimiento de experimentos, parámetros, métricas, artefactos y Model Registry (`scikit-learn` / `RandomForestClassifier`).
 
-El pipeline consulta de forma paralela múltiples recursos expuestos por la API simulada local (`mock_api.py`):
+## Componentes del proyecto
 
-- **`/posts/<id>`**: Descarga publicaciones en formato JSON (`id`, `userId`, `title`, `body`). Los identificadores del `1` al `100` devuelven `200 OK`, mientras que identificadores inexistentes (como `/posts/999`) devuelven `404 Not Found` para validar el manejo de **errores permanentes** sin interrumpir el resto del lote.
-- **`/flaky/<id>`**: Simula fallos intermitentes de red devolviendo `503 Service Unavailable` en los primeros intentos para validar la detección de **errores transitorios** y la ejecución de reintentos asíncronos con espera exponencial (*backoff*).
+### 1. Motor de ingesta asíncrona (`src/main.py` + `mock_api.py`)
+Consulta en paralelo endpoints expuestos por `mock_api.py`:
+- **`/posts/<id>`:** descarga publicaciones JSON (`1`–`100` con `200 OK`; inexistentes como `/posts/999` con `404 Not Found` para validar errores permanentes sin cortar el lote).
+- **`/flaky/<id>`:** simula fallos intermitentes (`503 Service Unavailable`) para probar reintentos asíncronos con *backoff*.
+- Limpia, normaliza y agrega metadatos (`source_endpoint`, `ingested_at_utc`) antes de guardar en `data/ingested_temp.json` (y salidas en `data/processed/` según el flujo).
 
-Una vez recibidas las respuestas válidas, el módulo de parseo limpia espacios innecesarios, normaliza tipos de datos y añade metadatos de trazabilidad (`source_endpoint` e `ingested_at_utc`) antes de persistir el resultado temporal en `data/ingested_temp.json`.
+### 2. Pipeline ML trazable (`pipeline_trazable.py`)
+Integra Prefect 3.0 y MLflow sobre un dataset supervisado local (`data/raw/breast_cancer.csv`, clasificación binaria: `0` = maligno, `1` = benigno):
+- **Dataset de entrada:** si aún no tienes el archivo en `data/raw/breast_cancer.csv` (está ignorado por Git), genéralo antes de correr el pipeline con `python -c "from sklearn.datasets import load_breast_cancer; from pathlib import Path; Path('data/raw').mkdir(parents=True, exist_ok=True); load_breast_cancer(as_frame=True).frame.to_csv('data/raw/breast_cancer.csv', index=False)"`.
+- Abre **un único** `mlflow.start_run()` a nivel de `@flow` para evitar *runs* huérfanos.
+- Vincula el linaje mediante el tag `prefect_flow_run_id` obtenido del contexto de Prefect.
+- Registra hiperparámetros (`dataset_rel_path`, `target_col`, `test_size`, `n_estimators`, `max_depth`, `random_state`), métricas (`accuracy`, `f1_weighted`), el reporte JSON en `data/reports/evaluation_report.json` y el modelo en el **Model Registry** (`breast_cancer_rf_classifier`).
+- Incluye `skops_trusted_types=["sklearn.tree._tree.Tree"]` al registrar el modelo de `scikit-learn` para cumplir con la auditoría de serialización de MLflow.
+
+> Nota de dominio: `breast_cancer.csv` es un dataset de referencia con fines académicos y de demostración de MLOps; no constituye un sistema de diagnóstico clínico.
 
 ## Arquitectura del proyecto
 
 ```text
 .
-├── .devcontainer/              # Configuración del Dev Container para VS Code
-├── config/                     # Archivos de configuración del proyecto
+├── .devcontainer/                  # Configuración del Dev Container para VS Code
+├── config/                         # Archivos de configuración del proyecto
 ├── data/
-│   └── .gitkeep                # Mantiene la carpeta versionada (los datos temporales se ignoran)
-├── notebooks/                  # Notebooks de exploración y pruebas
+│   ├── processed/                  # Salidas procesadas (ignoradas por Git)
+│   ├── raw/                        # Datasets de entrada locales, p. ej. breast_cancer.csv (ignorados)
+│   ├── reports/                    # Reportes generados, p. ej. evaluation_report.json (ignorados)
+│   └── .gitkeep                    # Mantiene la carpeta versionada
+├── mlartifacts/                    # Artefactos locales de MLflow (ignorado por Git)
+├── notebooks/
+│   └── .gitkeep                    # Notebooks de exploración y pruebas
 ├── src/
-│   ├── __init__.py
-│   ├── check_env.py            # Script de verificación del entorno
-│   ├── logger_config.py        # Logging estructurado (timestamp, nivel, origen y mensaje)
+│   ├── flows/
+│   │   └── ingestion_flow.py       # Flujo de Prefect para ingesta
 │   ├── ingestion/
 │   │   ├── __init__.py
-│   │   ├── client.py           # Clase DataCollector: sesión httpx.AsyncClient, timeouts y reintentos
-│   │   ├── parser.py           # Clase DataParser: validación, limpieza y normalización desacoplada
-│   │   └── storage.py          # Clase TempStorage: persistencia temporal en JSON dentro de data/
-│   └── main.py                   # Orquestación asíncrona con asyncio.gather() y medición de tiempos
+│   │   ├── client.py               # DataCollector: httpx.AsyncClient, timeouts y reintentos
+│   │   ├── parser.py               # DataParser: validación, limpieza y normalización
+│   │   └── storage.py              # TempStorage: persistencia temporal en JSON
+│   ├── __init__.py
+│   ├── check_env.py                # Verificación del entorno
+│   ├── logger_config.py            # Logging estructurado
+│   └── main.py                     # Orquestación asíncrona con asyncio.gather()
 ├── .dockerignore
-├── .env.example                # Plantilla de variables de entorno requeridas
+├── .env.example                    # Plantilla de variables de entorno (sin secretos)
 ├── .gitignore
-├── Dockerfile                  # Definición de la imagen Docker del entorno Python
-├── mock_api.py                 # API local simulada con latencia y endpoints inestables
-├── README.md                   # Documentación del proyecto
-└── requirements.txt            # Dependencias del proyecto
+├── Dockerfile                      # Imagen Docker del entorno Python
+├── mlflow.db                       # Base SQLite local de MLflow (ignorada por Git)
+├── mock_api.py                     # API local simulada con latencia y endpoints inestables
+├── pipeline_trazable.py            # Pipeline Prefect 3.0 + MLflow (entrenamiento, métricas y Registry)
+├── README.md                       # Documentación del proyecto
+└── requirements.txt                # Dependencias principales del proyecto
 ```
 
 ## Requisitos e instalación
 
-### 1. Configurar las variables de entorno
-
-Antes de iniciar el contenedor o ejecutar el script, crea el archivo `.env` en la raíz a partir de `.env.example` (el archivo `.env` está excluido en `.gitignore` para evitar exponer credenciales):
+### 1. Variables de entorno
+Crea tu `.env` a partir de la plantilla (nunca se sube a Git):
 
 ```bash
 cp .env.example .env
 ```
 
-Variables principales utilizadas por el ingestor:
-- `API_BASE_URL`: URL base de la API a consumir (por defecto `http://127.0.0.1:8000`).
-- `API_TIMEOUT_SECONDS`: tiempo máximo de espera por solicitud en segundos (por defecto `5.0`).
-- `MAX_RETRIES`: número máximo de reintentos ante errores transitorios o timeouts (por defecto `3`).
+Variables principales:
+- **Ingesta:** `API_BASE_URL` (por defecto `http://127.0.0.1:8000`), `API_TIMEOUT_SECONDS` (`5.0`), `MAX_RETRIES` (`3`).
+- **MLflow / Prefect:** `MLFLOW_TRACKING_URI` (por ejemplo `http://127.0.0.1:5001` en el entorno local si el puerto `5000` está ocupado) y `PREFECT_API_URL` (`http://127.0.0.1:4200/api`).
 
-### 2. Levantar el entorno con Docker / Dev Container (recomendado)
-
-El proyecto está preparado para ejecutarse dentro de un contenedor Docker reproducible:
-
-- **Opción A — VS Code Dev Containers:**
-  1. Asegúrate de tener **Docker Desktop** corriendo.
-  2. Abre la carpeta del proyecto en VS Code, presiona `F1` (o `Ctrl + Shift + P`) y selecciona **`Dev Containers: Reopen in Container`**.
-  3. El contenedor construirá la imagen definida en `Dockerfile` e instalará automáticamente las dependencias de `requirements.txt`.
-
-- **Opción B — Entorno Python local (sin contenedor):**
-  ```bash
-  pip install -r requirements.txt
-  ```
+### 2. Entorno con Dev Container (recomendado)
+1. Inicia **Docker Desktop**.
+2. En VS Code, ejecuta **`Dev Containers: Reopen in Container`**.
+3. Verifica/instala dependencias principales si hace falta:
+   ```bash
+   pip install -r requirements.txt
+   ```
 
 ## Cómo ejecutarlo
 
-1. **Levantar la API simulada en una terminal:**
+### Opción A: Motor de ingesta asíncrona
+1. Terminal 1 — API simulada:
    ```bash
    python mock_api.py
    ```
-   El servidor quedará escuchando en `http://127.0.0.1:8000`.
-
-2. **En una segunda terminal (dentro del mismo entorno/contenedor), ejecutar el motor de ingesta:**
+2. Terminal 2 — Ingesta:
    ```bash
    python -m src.main
    ```
 
-3. **Verificar la ejecución y los resultados:**
-   - En la consola se mostrarán los logs estructurados (`timestamp | NIVEL | módulo | mensaje`), evidenciando la ejecución concurrente con `asyncio.gather()`, los reintentos en `/flaky/<id>` y el manejo controlado de errores permanentes (`404`).
-   - Los registros válidos y limpios se guardarán en `data/ingested_temp.json`.
+### Opción B: Pipeline ML trazable (Prefect 3.0 + MLflow)
+1. **Generar el dataset local** (solo la primera vez):
+   ```bash
+   python -c "from sklearn.datasets import load_breast_cancer; from pathlib import Path; Path('data/raw').mkdir(parents=True, exist_ok=True); load_breast_cancer(as_frame=True).frame.to_csv('data/raw/breast_cancer.csv', index=False)"
+   ```
+2. **Terminal 1 — Servidor de MLflow** (ajusta el puerto a `5001` si `5000` presenta conflictos en el Dev Container):
+   ```bash
+   mlflow server --host 127.0.0.1 --port 5001 --backend-store-uri sqlite:///mlflow.db --default-artifact-root ./mlartifacts
+   ```
+3. **Terminal 2 — Servidor de Prefect:**
+   ```bash
+   prefect server start
+   ```
+4. **Terminal 3 — Variables de entorno y ejecución del pipeline:**
+   ```bash
+   export MLFLOW_TRACKING_URI=[http://127.0.0.1:5001](http://127.0.0.1:5001)
+   export PREFECT_API_URL=[http://127.0.0.1:4200/api](http://127.0.0.1:4200/api)
+   python pipeline_trazable.py
+   ```
+5. **Verificación visual:**
+   - **Prefect UI:** `http://127.0.0.1:4200` (revisar el *flow run* y su ID).
+   - **MLflow UI:** `http://localhost:5001` (experimento `AI_Automation_Pipeline`, tag `prefect_flow_run_id`, métricas, `reports/evaluation_report.json` y modelo `breast_cancer_rf_classifier` en el Registry).
